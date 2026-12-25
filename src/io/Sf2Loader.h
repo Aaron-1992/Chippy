@@ -18,6 +18,9 @@ public:
     // Encodes mono 16-bit PCM into real SNES BRR format (9 bytes per 16 samples)
     static std::vector<uint8_t> encodeBRR(const std::vector<int16_t>& pcm, bool loop);
 
+    // Decodes real SNES BRR blocks back into 16-bit PCM (applying hardware range & filters)
+    static std::vector<int16_t> decodeBRR(const std::vector<uint8_t>& brr);
+
     // Loads samples from a RIFF .sf2 SoundFont into song.instruments while enforcing the 64KB ARAM limit.
     static bool loadSoundFontIntoSong(const std::string& path, Song& song, Sf2LoadResult& result, std::string& errOut);
 };

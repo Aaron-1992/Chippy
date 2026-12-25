@@ -12,7 +12,8 @@ static constexpr float kNesTriangle[32] = {
     0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 };
 
-ChipEngine::ChipEngine(int sampleRate) : sampleRate_(sampleRate) {}
+ChipEngine::ChipEngine(int sampleRate)
+    : sampleRate_(sampleRate), echoL_(kEchoBufSize, 0.0f), echoR_(kEchoBufSize, 0.0f) {}
 
 void ChipEngine::setSong(Song* song) {
     song_ = song;
@@ -176,33 +177,86 @@ float ChipEngine::renderVoice(int chIdx, float dt) {
         }
         case ChannelType::GenesisFM:
         case ChannelType::AddonFM: {
-            // 4-op / 2-op FM synthesis (YM2612 / VRC7)
-            float fb = inst ? (inst->fmFeedback / 7.0f) * 1.4f : 0.4f;
-            float m1 = inst ? (inst->fmOps[0].mult == 0 ? 0.5f : inst->fmOps[0].mult) : 1.0f;
-            float m2 = inst ? (inst->fmOps[1].mult == 0 ? 0.5f : inst->fmOps[1].mult) : 2.0f;
-            float m3 = inst ? (inst->fmOps[2].mult == 0 ? 0.5f : inst->fmOps[2].mult) : 1.0f;
-            float m4 = inst ? (inst->fmOps[3].mult == 0 ? 0.5f : inst->fmOps[3].mult) : 1.0f;
-
-            float mod1 = std::sin(v.modPhase[0] * kTwoPi + fb * v.fmPrev);
-            v.fmPrev = mod1;
-            float op2 = std::sin(v.modPhase[1] * kTwoPi + mod1 * 1.6f * v.env);
-            float op3 = std::sin(v.modPhase[2] * kTwoPi + op2 * 1.2f * v.env);
-            float op4 = std::sin(v.modPhase[3] * kTwoPi + op3 * 1.0f);
-
-            int algo = inst ? (inst->fmAlgorithm & 7) : 4;
-            if (algo == 7) {
-                sample = (mod1 + op2 + op3 + op4) * 0.25f;
-            } else if (algo >= 4) {
-                sample = (op2 + op4) * 0.5f;
-            } else {
-                sample = op4;
+            // Authentic YM2612 4-operator FM synthesis with all 8 algorithms + feedback + per-op TL
+            float fb = inst ? (inst->fmFeedback / 7.0f) * 2.2f : 0.6f;
+            float m[4] = {1.0f, 2.0f, 1.0f, 1.0f};
+            float tl[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            if (inst) {
+                for (int op = 0; op < 4; ++op) {
+                    m[op] = (inst->fmOps[op].mult == 0) ? 0.5f : static_cast<float>(inst->fmOps[op].mult);
+                    tl[op] = std::pow(10.0f, (-0.75f * inst->fmOps[op].tl) / 20.0f);
+                }
             }
 
-            v.modPhase[0] = std::fmod(v.modPhase[0] + phaseInc * m1, 1.0f);
-            v.modPhase[1] = std::fmod(v.modPhase[1] + phaseInc * m2, 1.0f);
-            v.modPhase[2] = std::fmod(v.modPhase[2] + phaseInc * m3, 1.0f);
-            v.modPhase[3] = std::fmod(v.modPhase[3] + phaseInc * m4, 1.0f);
-            return sample * v.env * v.velocity * 0.30f;
+            float p0 = v.modPhase[0] * kTwoPi;
+            float p1 = v.modPhase[1] * kTwoPi;
+            float p2 = v.modPhase[2] * kTwoPi;
+            float p3 = v.modPhase[3] * kTwoPi;
+
+            float op1 = std::sin(p0 + fb * v.fmPrev) * tl[0];
+            v.fmPrev = op1;
+            float op2 = 0.0f, op3 = 0.0f, op4 = 0.0f;
+
+            int algo = inst ? (inst->fmAlgorithm & 7) : 4;
+            switch (algo) {
+                case 0: // 1 -> 2 -> 3 -> 4
+                    op2 = std::sin(p1 + op1 * 2.5f * v.env) * tl[1];
+                    op3 = std::sin(p2 + op2 * 2.2f * v.env) * tl[2];
+                    op4 = std::sin(p3 + op3 * 1.8f) * tl[3];
+                    sample = op4;
+                    break;
+                case 1: // (1 + 2) -> 3 -> 4
+                    op2 = std::sin(p1) * tl[1];
+                    op3 = std::sin(p2 + (op1 + op2) * 1.6f * v.env) * tl[2];
+                    op4 = std::sin(p3 + op3 * 1.8f) * tl[3];
+                    sample = op4;
+                    break;
+                case 2: // (1 + (2 -> 3)) -> 4
+                    op2 = std::sin(p1) * tl[1];
+                    op3 = std::sin(p2 + op2 * 2.0f * v.env) * tl[2];
+                    op4 = std::sin(p3 + (op1 + op3) * 1.5f * v.env) * tl[3];
+                    sample = op4;
+                    break;
+                case 3: // ((1 -> 2) + 3) -> 4
+                    op2 = std::sin(p1 + op1 * 2.2f * v.env) * tl[1];
+                    op3 = std::sin(p2) * tl[2];
+                    op4 = std::sin(p3 + (op2 + op3) * 1.6f * v.env) * tl[3];
+                    sample = op4;
+                    break;
+                case 4: // (1 -> 2) + (3 -> 4)
+                    op2 = std::sin(p1 + op1 * 2.2f * v.env) * tl[1];
+                    op3 = std::sin(p2) * tl[2];
+                    op4 = std::sin(p3 + op3 * 1.8f * v.env) * tl[3];
+                    sample = (op2 + op4) * 0.5f;
+                    break;
+                case 5: // 1 -> (2 + 3 + 4)
+                    op2 = std::sin(p1 + op1 * 2.0f * v.env) * tl[1];
+                    op3 = std::sin(p2 + op1 * 1.8f * v.env) * tl[2];
+                    op4 = std::sin(p3 + op1 * 1.6f * v.env) * tl[3];
+                    sample = (op2 + op3 + op4) * 0.34f;
+                    break;
+                case 6: // (1 -> 2) + 3 + 4
+                    op2 = std::sin(p1 + op1 * 2.2f * v.env) * tl[1];
+                    op3 = std::sin(p2) * tl[2];
+                    op4 = std::sin(p3) * tl[3];
+                    sample = (op2 + op3 + op4) * 0.34f;
+                    break;
+                case 7: // 1 + 2 + 3 + 4 (additive)
+                default:
+                    op2 = std::sin(p1) * tl[1];
+                    op3 = std::sin(p2) * tl[2];
+                    op4 = std::sin(p3) * tl[3];
+                    sample = (op1 + op2 + op3 + op4) * 0.25f;
+                    break;
+            }
+
+            // Slight 9-bit YM2612 DAC stepping for authentic Sega crunch
+            sample = std::round(sample * 256.0f) / 256.0f;
+
+            for (int op = 0; op < 4; ++op) {
+                v.modPhase[op] = std::fmod(v.modPhase[op] + phaseInc * m[op], 1.0f);
+            }
+            return sample * v.env * v.velocity * 0.32f;
         }
         case ChannelType::PCEWave:
         case ChannelType::AddonWave: {
@@ -288,6 +342,35 @@ void ChipEngine::renderStereo(int16_t* outBuffer, int frameCount) {
 
         mixL = std::clamp(mixL, -1.0f, 1.0f);
         mixR = std::clamp(mixR, -1.0f, 1.0f);
+
+        // Console-specific final hardware output stage
+        if (song_ && song_->console == ConsoleType::SNES) {
+            // SNES S-DSP stereo echo ring buffer with 8-tap low-pass FIR filter
+            static constexpr float kFir[8] = {0.06f, 0.14f, 0.22f, 0.16f, 0.08f, -0.02f, -0.02f, 0.01f};
+            firHistL_[firIdx_] = echoL_[echoPos_];
+            firHistR_[firIdx_] = echoR_[echoPos_];
+            float fL = 0.0f, fR = 0.0f;
+            for (int t = 0; t < 8; ++t) {
+                int idx = (firIdx_ - t) & 7;
+                fL += firHistL_[idx] * kFir[t];
+                fR += firHistR_[idx] * kFir[t];
+            }
+            firIdx_ = (firIdx_ + 1) & 7;
+            echoL_[echoPos_] = std::clamp(mixL * 0.55f + fR * 0.45f, -1.0f, 1.0f);
+            echoR_[echoPos_] = std::clamp(mixR * 0.55f + fL * 0.45f, -1.0f, 1.0f);
+            echoPos_ = (echoPos_ + 1) % kEchoBufSize;
+            mixL = std::clamp(mixL + fL * 0.35f, -1.0f, 1.0f);
+            mixR = std::clamp(mixR + fR * 0.35f, -1.0f, 1.0f);
+        } else if (song_ && song_->console == ConsoleType::NES) {
+            // NES 2A03 non-linear DAC saturation curve
+            auto nl = [](float x) {
+                float ax = std::fabs(x);
+                float y = ax / (ax + 0.55f) * 1.45f;
+                return (x < 0.0f) ? -y : y;
+            };
+            mixL = std::clamp(nl(mixL), -1.0f, 1.0f);
+            mixR = std::clamp(nl(mixR), -1.0f, 1.0f);
+        }
 
         int16_t sL = static_cast<int16_t>(mixL * 32000.0f);
         int16_t sR = static_cast<int16_t>(mixR * 32000.0f);

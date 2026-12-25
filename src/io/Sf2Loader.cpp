@@ -51,6 +51,41 @@ std::vector<uint8_t> Sf2Loader::encodeBRR(const std::vector<int16_t>& pcm, bool 
     return brr;
 }
 
+// Authentic SNES BRR decoder with all 4 hardware prediction filters
+std::vector<int16_t> Sf2Loader::decodeBRR(const std::vector<uint8_t>& brr) {
+    std::vector<int16_t> out;
+    size_t numBlocks = brr.size() / 9;
+    out.reserve(numBlocks * 16);
+
+    int32_t old1 = 0, old2 = 0;
+    for (size_t b = 0; b < numBlocks; ++b) {
+        const uint8_t* blk = &brr[b * 9];
+        uint8_t hdr = blk[0];
+        int range = (hdr >> 4) & 0x0F;
+        int filter = (hdr >> 2) & 0x03;
+
+        for (int i = 0; i < 16; ++i) {
+            uint8_t byte = blk[1 + (i / 2)];
+            int nib = (i % 2 == 0) ? (byte >> 4) : (byte & 0x0F);
+            if (nib >= 8) nib -= 16; // signed 4-bit
+
+            int32_t s = (range <= 12) ? (nib << range) >> 1 : ((nib < 0) ? -2048 : 0);
+            switch (filter) {
+                case 0: break;
+                case 1: s += old1 + ((-old1) >> 4); break;
+                case 2: s += (old1 << 1) + ((-old1 * 3) >> 5) - old2 + (old2 >> 4); break;
+                case 3: s += (old1 << 1) + ((-old1 * 13) >> 6) - old2 + ((old2 * 3) >> 4); break;
+            }
+            s = std::clamp(s, -32768, 32767);
+            old2 = old1;
+            old1 = s;
+            out.push_back(static_cast<int16_t>(s));
+        }
+        if (hdr & 0x01) break; // end block
+    }
+    return out;
+}
+
 bool Sf2Loader::loadSoundFontIntoSong(const std::string& path, Song& song, Sf2LoadResult& result, std::string& errOut) {
     std::ifstream f(path, std::ios::binary);
     if (!f) {
@@ -140,8 +175,8 @@ bool Sf2Loader::loadSoundFontIntoSong(const std::string& path, Song& song, Sf2Lo
         inst.preferredType = ChannelType::SnesBRR;
         inst.sampleRate = srate ? srate : 22050;
         inst.rootNote = origKey ? origKey : 60;
-        inst.pcmSamples = std::move(pcm);
         inst.brrData = std::move(brr);
+        inst.pcmSamples = decodeBRR(inst.brrData);
 
         usedAram += static_cast<uint32_t>(inst.brrData.size());
         song.instruments.push_back(std::move(inst));

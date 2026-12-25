@@ -58,6 +58,15 @@ private:
     std::vector<VoiceState> voices_;
     std::array<int16_t, 256> scope_{};
     int scopeWrite_ = 0;
+
+    // SNES S-DSP stereo echo / reverb ring buffer (with 8-tap FIR filter)
+    static constexpr size_t kEchoBufSize = 16384; // ~370ms at 44.1kHz
+    std::vector<float> echoL_;
+    std::vector<float> echoR_;
+    size_t echoPos_ = 0;
+    float firHistL_[8] = {};
+    float firHistR_[8] = {};
+    int firIdx_ = 0;
 };
 
 } // namespace chippy
