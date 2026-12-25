@@ -1,5 +1,6 @@
 #include "TrackerUI.h"
 #include "../core/ConsoleLimits.h"
+#include "../core/BuiltinSnesBank.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -53,6 +54,15 @@ void TrackerUI::switchConsole(ConsoleType c) {
         }
         pat.channels = newCh;
         pat.cells = std::move(newCells);
+    }
+    if (c == ConsoleType::SNES) {
+        bool hasBrr = false;
+        for (const auto& inst : song_.instruments) {
+            if (!inst.brrData.empty()) { hasBrr = true; break; }
+        }
+        if (!hasBrr) {
+            loadBuiltinSnesBank(song_);
+        }
     }
     engine_.setSong(&song_);
     statusMsg_ = std::string("CONSOLE: ") + consoleName(c);

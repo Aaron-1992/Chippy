@@ -3,6 +3,7 @@ CXXFLAGS := -std=c++17 -O2 -Wall -Wextra
 
 CORE_SRCS := \
 	src/core/ChipEngine.cpp \
+	src/core/BuiltinSnesBank.cpp \
 	src/io/MidiParser.cpp \
 	src/io/Sf2Loader.cpp \
 	src/io/GameMusicImporter.cpp \

@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CHIPPY_CORE_SOURCES
     src/core/ChipEngine.cpp
+    src/core/BuiltinSnesBank.cpp
     src/io/MidiParser.cpp
     src/io/Sf2Loader.cpp
     src/io/GameMusicImporter.cpp
