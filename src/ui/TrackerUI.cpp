@@ -64,6 +64,82 @@ void TrackerUI::toggleAddon(AddonFlags flag) {
     statusMsg_ = "ADDONS UPDATED - CHANNELS: " + std::to_string(song_.channels.size());
 }
 
+void TrackerUI::moveCursor(int dRow, int dCh) {
+    if (song_.patterns.empty() || song_.orderList.empty()) return;
+    int pi = song_.orderList[engine_.currentOrder() % song_.orderList.size()];
+    if (pi < 0 || pi >= static_cast<int>(song_.patterns.size())) return;
+    const Pattern& pat = song_.patterns[pi];
+
+    cursorRow_ = std::clamp(cursorRow_ + dRow, 0, pat.rows - 1);
+    cursorCh_ = std::clamp(cursorCh_ + dCh, 0, std::max(0, static_cast<int>(song_.channels.size()) - 1));
+    if (cursorCh_ < channelScroll_) channelScroll_ = cursorCh_;
+    if (cursorCh_ >= channelScroll_ + 6) channelScroll_ = cursorCh_ - 5;
+}
+
+void TrackerUI::enterNote(uint8_t note) {
+    if (song_.patterns.empty() || song_.orderList.empty()) return;
+    int pi = song_.orderList[engine_.currentOrder() % song_.orderList.size()];
+    if (pi < 0 || pi >= static_cast<int>(song_.patterns.size())) return;
+    Pattern& pat = song_.patterns[pi];
+    if (cursorRow_ >= pat.rows || cursorCh_ >= pat.channels) return;
+
+    PatternCell& cell = pat.at(cursorRow_, cursorCh_);
+    cell.note = note;
+    if (note > 0 && note < 128) {
+        cell.instrument = static_cast<uint8_t>(selectedInst_);
+        cell.volume = 112;
+        engine_.triggerNotePreview(cursorCh_, note, static_cast<uint8_t>(selectedInst_));
+        statusMsg_ = "NOTE " + noteToStr(note) + " -> CH" + std::to_string(cursorCh_ + 1);
+    } else if (note == 255) {
+        statusMsg_ = "NOTE OFF -> CH" + std::to_string(cursorCh_ + 1);
+    }
+    moveCursor(1, 0);
+}
+
+void TrackerUI::clearCell() {
+    if (song_.patterns.empty() || song_.orderList.empty()) return;
+    int pi = song_.orderList[engine_.currentOrder() % song_.orderList.size()];
+    if (pi < 0 || pi >= static_cast<int>(song_.patterns.size())) return;
+    Pattern& pat = song_.patterns[pi];
+    if (cursorRow_ >= pat.rows || cursorCh_ >= pat.channels) return;
+    pat.at(cursorRow_, cursorCh_) = PatternCell{};
+    statusMsg_ = "CLEARED ROW " + hex2(static_cast<uint8_t>(cursorRow_));
+}
+
+void TrackerUI::setOctave(int oct) {
+    octave_ = std::clamp(oct, 1, 7);
+    statusMsg_ = "OCTAVE: " + std::to_string(octave_);
+}
+
+void TrackerUI::onKeyChar(char ch) {
+    if (ch == '[' || ch == '-') { setOctave(octave_ - 1); return; }
+    if (ch == ']' || ch == '=') { setOctave(octave_ + 1); return; }
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+
+    // Tracker piano keyboard layout (Z/X/C = lower octave, Q/W/E = upper octave)
+    int semi = -1;
+    int octOff = 0;
+    switch (ch) {
+        case 'z': semi = 0; break;  case 's': semi = 1; break;
+        case 'x': semi = 2; break;  case 'd': semi = 3; break;
+        case 'c': semi = 4; break;  case 'v': semi = 5; break;
+        case 'g': semi = 6; break;  case 'b': semi = 7; break;
+        case 'h': semi = 8; break;  case 'n': semi = 9; break;
+        case 'j': semi = 10; break; case 'm': semi = 11; break;
+        case 'q': semi = 0; octOff = 1; break;  case '2': semi = 1; octOff = 1; break;
+        case 'w': semi = 2; octOff = 1; break;  case '3': semi = 3; octOff = 1; break;
+        case 'e': semi = 4; octOff = 1; break;  case 'r': semi = 5; octOff = 1; break;
+        case '5': semi = 6; octOff = 1; break;  case 't': semi = 7; octOff = 1; break;
+        case '6': semi = 8; octOff = 1; break;  case 'y': semi = 9; octOff = 1; break;
+        case '7': semi = 10; octOff = 1; break; case 'u': semi = 11; octOff = 1; break;
+        default: break;
+    }
+    if (semi >= 0) {
+        int note = (octave_ + octOff + 1) * 12 + semi;
+        if (note >= 1 && note <= 127) enterNote(static_cast<uint8_t>(note));
+    }
+}
+
 void TrackerUI::render(PixelCanvas& c) {
     c.clear(kBg);
 
@@ -175,6 +251,9 @@ void TrackerUI::render(PixelCanvas& c) {
                 if (chIdx >= pat->channels) break;
                 const PatternCell& cell = pat->at(rowIdx, chIdx);
                 int cx = patX + 34 + vc * chW;
+                if (rowIdx == cursorRow_ && chIdx == cursorCh_) {
+                    c.drawRect(cx, ry, chW - 2, 10, kAmber);
+                }
                 std::string ns = noteToStr(cell.note);
                 std::string is = (cell.note > 0 && cell.note < 128) ? hex2(cell.instrument) : "..";
                 std::string vs = (cell.volume != 255) ? hex2(cell.volume) : "..";

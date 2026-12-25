@@ -24,6 +24,12 @@ public:
 
     void render(PixelCanvas& canvas);
     void onClick(int x, int y);
+    void onKeyChar(char ch);
+    void moveCursor(int dRow, int dCh);
+    void enterNote(uint8_t note);
+    void clearCell();
+    void setOctave(int oct);
+    int octave() const { return octave_; }
     void setStatus(const std::string& msg) { statusMsg_ = msg; }
 
     // Platform file-dialog callbacks (implemented by Win32 host)
@@ -43,6 +49,9 @@ private:
     std::string statusMsg_ = "READY - LOAD MIDI/NSF/SPC/VGM/HES OR PRESS PLAY";
     int selectedInst_ = 0;
     int channelScroll_ = 0;
+    int cursorRow_ = 0;
+    int cursorCh_ = 0;
+    int octave_ = 4;
 };
 
 } // namespace chippy

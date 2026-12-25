@@ -160,9 +160,28 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_KEYDOWN: {
+            if (!gUI) return 0;
             if (wp == VK_SPACE) {
                 gEngine.setPlaying(!gEngine.isPlaying());
-                if (gUI) gUI->setStatus(gEngine.isPlaying() ? "PLAYING..." : "STOPPED");
+                gUI->setStatus(gEngine.isPlaying() ? "PLAYING..." : "STOPPED");
+            } else if (wp == VK_UP)    { gUI->moveCursor(-1, 0); }
+            else if (wp == VK_DOWN)    { gUI->moveCursor(1, 0); }
+            else if (wp == VK_LEFT)    { gUI->moveCursor(0, -1); }
+            else if (wp == VK_RIGHT)   { gUI->moveCursor(0, 1); }
+            else if (wp == VK_PRIOR)   { gUI->moveCursor(-8, 0); }
+            else if (wp == VK_NEXT)    { gUI->moveCursor(8, 0); }
+            else if (wp == VK_DELETE || wp == VK_BACK) { gUI->clearCell(); }
+            else if (wp == VK_INSERT)  { gUI->enterNote(255); }
+            else if (wp == VK_F1)      { gUI->switchConsole(ConsoleType::NES); }
+            else if (wp == VK_F2)      { gUI->switchConsole(ConsoleType::SNES); }
+            else if (wp == VK_F3)      { gUI->switchConsole(ConsoleType::Genesis); }
+            else if (wp == VK_F4)      { gUI->switchConsole(ConsoleType::PCEngine); }
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
+        case WM_CHAR: {
+            if (gUI && wp >= 32 && wp < 127 && wp != ' ') {
+                gUI->onKeyChar(static_cast<char>(wp));
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;

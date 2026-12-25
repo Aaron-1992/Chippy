@@ -43,6 +43,83 @@ float ChipEngine::midiNoteToFreq(uint8_t note) {
     return 440.0f * std::pow(2.0f, (static_cast<float>(note) - 69.0f) / 12.0f);
 }
 
+// PolyBLEP residual for band-limited pulse/saw/PSG edges (kills digital aliasing!)
+float ChipEngine::polyBlep(float t, float dt) {
+    if (dt <= 0.0f) return 0.0f;
+    if (t < dt) {
+        t /= dt;
+        return t + t - t * t - 1.0f;
+    } else if (t > 1.0f - dt) {
+        t = (t - 1.0f) / dt;
+        return t * t + t + t + 1.0f;
+    }
+    return 0.0f;
+}
+
+void ChipEngine::triggerNotePreview(int chIdx, uint8_t note, uint8_t instIdx) {
+    if (!song_ || chIdx < 0 || chIdx >= static_cast<int>(voices_.size())) return;
+    if (note == 0 || note >= 128) return;
+    VoiceState& v = voices_[chIdx];
+    v.active = true;
+    v.note = note;
+    v.targetNote = note;
+    v.instrument = instIdx;
+    v.baseFreq = midiNoteToFreq(note);
+    v.freq = v.baseFreq;
+    v.envStage = 0;
+    v.envStageTime = 0.0f;
+    v.velocity = 0.9f;
+    v.samplePos = 0.0;
+}
+
+void ChipEngine::processTick() {
+    for (auto& v : voices_) {
+        if (!v.active || v.effect == 0) continue;
+        uint8_t p = v.effectParam;
+        switch (v.effect) {
+            case '0': // 0xy Arpeggio
+            case 0x0A: {
+                int step = tickInRow_ % 3;
+                int semi = (step == 0) ? 0 : (step == 1 ? ((p >> 4) & 0x0F) : (p & 0x0F));
+                v.freq = midiNoteToFreq(static_cast<uint8_t>(std::clamp(v.note + semi, 0, 127)));
+                break;
+            }
+            case '1': // Pitch Slide Up
+                v.baseFreq = std::min(12000.0f, v.baseFreq * (1.0f + p * 0.0025f));
+                v.freq = v.baseFreq;
+                break;
+            case '2': // Pitch Slide Down
+                v.baseFreq = std::max(27.5f, v.baseFreq * (1.0f - p * 0.0025f));
+                v.freq = v.baseFreq;
+                break;
+            case '3': { // Tone Portamento
+                float tgt = midiNoteToFreq(v.targetNote);
+                float rate = 1.0f + std::max<int>(1, p) * 0.004f;
+                if (v.baseFreq < tgt) v.baseFreq = std::min(tgt, v.baseFreq * rate);
+                else if (v.baseFreq > tgt) v.baseFreq = std::max(tgt, v.baseFreq / rate);
+                v.freq = v.baseFreq;
+                break;
+            }
+            case '4': { // Vibrato (speed x, depth y)
+                float speed = ((p >> 4) & 0x0F) * 0.45f;
+                float depth = (p & 0x0F) * 0.004f;
+                v.vibPhase = std::fmod(v.vibPhase + speed * 0.1f, 1.0f);
+                v.freq = v.baseFreq * (1.0f + std::sin(v.vibPhase * kTwoPi) * depth);
+                break;
+            }
+            case 'A': { // Volume Slide
+                int up = (p >> 4) & 0x0F;
+                int dn = p & 0x0F;
+                v.velocity = std::clamp(v.velocity + (up - dn) * 0.025f, 0.0f, 1.0f);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+    tickInRow_++;
+}
+
 void ChipEngine::triggerRow() {
     if (!song_ || song_->orderList.empty() || song_->patterns.empty()) return;
     int patIdx = song_->orderList[orderIdx_ % song_->orderList.size()];
@@ -59,12 +136,16 @@ void ChipEngine::triggerRow() {
             v.envStageTime = 0.0f;
         } else if (cell.note > 0 && cell.note < 128) {
             v.active = true;
-            v.note = cell.note;
+            v.targetNote = cell.note;
+            if (cell.effect != '3') {
+                v.note = cell.note;
+                v.baseFreq = midiNoteToFreq(cell.note);
+                v.freq = v.baseFreq;
+                v.envStage = 0;
+                v.envStageTime = 0.0f;
+                v.samplePos = 0.0;
+            }
             v.instrument = cell.instrument;
-            v.freq = midiNoteToFreq(cell.note);
-            v.envStage = 0;
-            v.envStageTime = 0.0f;
-            v.samplePos = 0.0;
             if (cell.volume != 255) {
                 v.velocity = std::clamp(cell.volume / 127.0f, 0.0f, 1.0f);
             } else {
@@ -73,7 +154,17 @@ void ChipEngine::triggerRow() {
         } else if (cell.volume != 255) {
             v.velocity = std::clamp(cell.volume / 127.0f, 0.0f, 1.0f);
         }
+
+        v.effect = cell.effect;
+        v.effectParam = cell.effectParam;
+        if (cell.effect == 'D') {
+            v.dutyOverride = cell.effectParam & 3;
+        } else if (cell.effect == 'P') {
+            v.hasPanOverride = true;
+            v.panOverride = (static_cast<float>(cell.effectParam) / 63.5f) - 1.0f;
+        }
     }
+    tickInRow_ = 0;
 }
 
 float ChipEngine::renderVoice(int chIdx, float dt) {
@@ -119,11 +210,16 @@ float ChipEngine::renderVoice(int chIdx, float dt) {
     switch (ct) {
         case ChannelType::NesPulse: {
             float duty = 0.5f;
-            if (inst) {
-                static const float kDuties[4] = {0.125f, 0.25f, 0.5f, 0.75f};
+            static const float kDuties[4] = {0.125f, 0.25f, 0.5f, 0.75f};
+            if (v.dutyOverride != 255) {
+                duty = kDuties[v.dutyOverride & 3];
+            } else if (inst) {
                 duty = kDuties[inst->dutyCycle & 3];
             }
+            // Band-limited PolyBLEP pulse (kills harsh aliasing, keeps crisp hardware timbre)
             sample = (v.phase < duty) ? 1.0f : -1.0f;
+            sample += polyBlep(v.phase, phaseInc);
+            sample -= polyBlep(std::fmod(v.phase + (1.0f - duty), 1.0f), phaseInc);
             // Quantize envelope to 4-bit NES hardware volume
             float qEnv = std::floor(v.env * v.velocity * 15.0f) / 15.0f;
             v.phase = std::fmod(v.phase + phaseInc, 1.0f);
@@ -323,7 +419,12 @@ void ChipEngine::renderStereo(int16_t* outBuffer, int frameCount) {
                     orderIdx_ = (orderIdx_ + 1) % static_cast<int>(song_->orderList.size());
                 }
             }
+            if (samplesUntilNextTick_ <= 0.0) {
+                processTick();
+                samplesUntilNextTick_ += sampleRate_ / 60.0; // NTSC 60Hz tick
+            }
             samplesUntilNextRow_ -= 1.0;
+            samplesUntilNextTick_ -= 1.0;
         }
 
         float mixL = 0.0f;
@@ -332,7 +433,9 @@ void ChipEngine::renderStereo(int16_t* outBuffer, int frameCount) {
         if (song_) {
             for (size_t ch = 0; ch < voices_.size(); ++ch) {
                 float s = renderVoice(static_cast<int>(ch), dt);
-                float pan = song_->channels[ch].pan / 100.0f;
+                float pan = voices_[ch].hasPanOverride
+                    ? voices_[ch].panOverride
+                    : (song_->channels[ch].pan / 100.0f);
                 float gainL = std::clamp(0.5f * (1.0f - pan), 0.0f, 1.0f);
                 float gainR = std::clamp(0.5f * (1.0f + pan), 0.0f, 1.0f);
                 mixL += s * gainL * 1.4f;
