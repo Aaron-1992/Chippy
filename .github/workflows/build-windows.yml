@@ -1,10 +1,13 @@
-name: Build Windows Chippy.exe
+name: Build and Release Windows Chippy.exe
 
 on:
   push:
     branches: [ "**" ]
-  pull_request:
+    tags: [ "v*" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -26,3 +29,16 @@ jobs:
           path: |
             build/Release/Chippy.exe
             build/Release/chippy_cli.exe
+
+      - name: Create/Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          name: "CHIPPY Windows Build (${{ github.ref_name }})"
+          body: |
+            Automated native Windows x64 build of **CHIPPY** (`Chippy.exe` + `chippy_cli.exe`).
+            Download `Chippy.exe` below and run directly on Windows.
+          files: |
+            build/Release/Chippy.exe
+            build/Release/chippy_cli.exe
+          make_latest: "true"
