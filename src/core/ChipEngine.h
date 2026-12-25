@@ -1,0 +1,63 @@
+#pragma once
+
+#include "Types.h"
+#include <vector>
+#include <cstdint>
+
+namespace chippy {
+
+struct VoiceState {
+    bool active = false;
+    uint8_t note = 0;
+    uint8_t instrument = 0;
+    float freq = 440.0f;
+    float phase = 0.0f;
+    float modPhase[4] = {0, 0, 0, 0};
+    float fmPrev = 0.0f;
+    float env = 0.0f;
+    float envStageTime = 0.0f;
+    int envStage = 0; // 0=atk, 1=dec, 2=sus, 3=rel
+    float velocity = 1.0f;
+    uint16_t lfsr = 0x7FFF;
+    float noiseTimer = 0.0f;
+    float lastNoise = 0.0f;
+    double samplePos = 0.0;
+    uint8_t dpcmLevel = 64;
+};
+
+class ChipEngine {
+public:
+    explicit ChipEngine(int sampleRate = 44100);
+
+    void setSong(Song* song);
+    void setPlaying(bool playing);
+    bool isPlaying() const { return playing_; }
+    void setPosition(int orderIdx, int row);
+    int currentOrder() const { return orderIdx_; }
+    int currentRow() const { return row_; }
+    int sampleRate() const { return sampleRate_; }
+
+    // Renders interleaved 16-bit stereo PCM into outBuffer (frameCount * 2 int16_t samples)
+    void renderStereo(int16_t* outBuffer, int frameCount);
+
+    // Recent mono waveform for the pixel-art oscilloscope (last 256 samples)
+    const std::array<int16_t, 256>& getScopeBuffer() const { return scope_; }
+
+private:
+    void triggerRow();
+    float renderVoice(int chIdx, float dt);
+    static float midiNoteToFreq(uint8_t note);
+
+    int sampleRate_;
+    Song* song_ = nullptr;
+    bool playing_ = false;
+    int orderIdx_ = 0;
+    int row_ = 0;
+    double samplesUntilNextRow_ = 0.0;
+
+    std::vector<VoiceState> voices_;
+    std::array<int16_t, 256> scope_{};
+    int scopeWrite_ = 0;
+};
+
+} // namespace chippy
