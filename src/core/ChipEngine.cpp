@@ -13,7 +13,10 @@ static constexpr float kNesTriangle[32] = {
 };
 
 ChipEngine::ChipEngine(int sampleRate)
-    : sampleRate_(sampleRate), echoL_(kEchoBufSize, 0.0f), echoR_(kEchoBufSize, 0.0f) {}
+    : sampleRate_(sampleRate),
+      echoL_(kEchoBufSize, 0.0f),
+      echoR_(kEchoBufSize, 0.0f),
+      ym2612_(std::make_unique<Ym2612Core>(sampleRate)) {}
 
 void ChipEngine::setSong(Song* song) {
     song_ = song;
@@ -70,6 +73,13 @@ void ChipEngine::triggerNotePreview(int chIdx, uint8_t note, uint8_t instIdx) {
     v.envStageTime = 0.0f;
     v.velocity = 0.9f;
     v.samplePos = 0.0;
+
+    if (song_->channels[chIdx].type == ChannelType::GenesisFM && chIdx < 6 && ym2612_) {
+        if (instIdx < song_->instruments.size()) {
+            ym2612_->loadPatch(chIdx, song_->instruments[instIdx], song_->channels[chIdx].pan);
+        }
+        ym2612_->noteOn(chIdx, note, 115);
+    }
 }
 
 void ChipEngine::processTick() {
@@ -134,6 +144,9 @@ void ChipEngine::triggerRow() {
         if (cell.note == 255) {
             v.envStage = 3; // release
             v.envStageTime = 0.0f;
+            if (song_->channels[ch].type == ChannelType::GenesisFM && ch < 6 && ym2612_) {
+                ym2612_->noteOff(ch);
+            }
         } else if (cell.note > 0 && cell.note < 128) {
             v.active = true;
             v.targetNote = cell.note;
@@ -146,10 +159,13 @@ void ChipEngine::triggerRow() {
                 v.samplePos = 0.0;
             }
             v.instrument = cell.instrument;
-            if (cell.volume != 255) {
-                v.velocity = std::clamp(cell.volume / 127.0f, 0.0f, 1.0f);
-            } else {
-                v.velocity = 1.0f;
+            uint8_t vel = (cell.volume != 255) ? cell.volume : 112;
+            v.velocity = std::clamp(vel / 127.0f, 0.0f, 1.0f);
+            if (song_->channels[ch].type == ChannelType::GenesisFM && ch < 6 && ym2612_) {
+                if (cell.instrument < song_->instruments.size()) {
+                    ym2612_->loadPatch(ch, song_->instruments[cell.instrument], song_->channels[ch].pan);
+                }
+                ym2612_->noteOn(ch, cell.note, vel);
             }
         } else if (cell.volume != 255) {
             v.velocity = std::clamp(cell.volume / 127.0f, 0.0f, 1.0f);
@@ -272,6 +288,8 @@ float ChipEngine::renderVoice(int chIdx, float dt) {
             return sample * gain * 0.22f;
         }
         case ChannelType::GenesisFM:
+            // Rendered by real cycle-accurate ymfm::ym2612 in renderStereo()
+            return 0.0f;
         case ChannelType::AddonFM: {
             // Authentic YM2612 4-operator FM synthesis with all 8 algorithms + feedback + per-op TL
             float fb = inst ? (inst->fmFeedback / 7.0f) * 2.2f : 0.6f;
@@ -440,6 +458,9 @@ void ChipEngine::renderStereo(int16_t* outBuffer, int frameCount) {
                 float gainR = std::clamp(0.5f * (1.0f + pan), 0.0f, 1.0f);
                 mixL += s * gainL * 1.4f;
                 mixR += s * gainR * 1.4f;
+            }
+            if (song_->console == ConsoleType::Genesis && ym2612_) {
+                ym2612_->renderAdd(&mixL, &mixR, 1, 1.35f);
             }
         }
 

@@ -1,8 +1,10 @@
 #pragma once
 
 #include "Types.h"
+#include "Ym2612Core.h"
 #include <vector>
 #include <cstdint>
+#include <memory>
 
 namespace chippy {
 
@@ -84,6 +86,9 @@ private:
     float firHistL_[8] = {};
     float firHistR_[8] = {};
     int firIdx_ = 0;
+
+    // Real cycle-accurate Sega Genesis YM2612 (powered by ymfm)
+    std::unique_ptr<Ym2612Core> ym2612_;
 };
 
 } // namespace chippy

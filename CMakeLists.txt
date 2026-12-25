@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CHIPPY_CORE_SOURCES
     src/core/ChipEngine.cpp
+    src/core/Ym2612Core.cpp
     src/core/BuiltinSnesBank.cpp
     src/io/MidiParser.cpp
     src/io/Sf2Loader.cpp
@@ -13,7 +14,13 @@ set(CHIPPY_CORE_SOURCES
     src/io/WavWriter.cpp
     src/ui/PixelCanvas.cpp
     src/ui/TrackerUI.cpp
+    third_party/ymfm/src/ymfm_opn.cpp
+    third_party/ymfm/src/ymfm_adpcm.cpp
+    third_party/ymfm/src/ymfm_ssg.cpp
+    third_party/ymfm/src/ymfm_misc.cpp
 )
+
+include_directories(third_party/ymfm/src)
 
 if(WIN32)
     add_executable(Chippy WIN32
